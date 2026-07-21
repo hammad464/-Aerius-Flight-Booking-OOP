@@ -8,6 +8,9 @@
 #include <limits>
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
+#include <sstream>
+#include <cstring>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -15,13 +18,57 @@
 #include <cstdlib>
 #endif
 
-// --- UTILITY FUNCTIONS ---
-void clearScreen() {
+// --- ANSI TERMINAL COLORS & UI UTILITIES ---
+namespace TUI {
+    const std::string RESET   = "\033[0m";
+    const std::string BOLD    = "\033[1m";
+    const std::string RED     = "\033[31m";
+    const std::string GREEN   = "\033[32m";
+    const std::string YELLOW  = "\033[33m";
+    const std::string BLUE    = "\033[34m";
+    const std::string MAGENTA = "\033[35m";
+    const std::string CYAN    = "\033[36m";
+    const std::string WHITE   = "\033[37m";
+
+    void drawHeader(const std::string& title) {
+        std::cout << BLUE << BOLD << "\n=========================================================\n";
+        std::cout << "                 " << CYAN << title << "\n";
+        std::cout << BLUE << "=========================================================\n" << RESET;
+    }
+
+    void drawLine() {
+        std::cout << BLUE << "---------------------------------------------------------\n" << RESET;
+    }
+
+    void printSuccess(const std::string& msg) {
+        std::cout << GREEN << BOLD << "[✔] " << RESET << GREEN << msg << "\n" << RESET;
+    }
+
+    void printError(const std::string& msg) {
+        std::cout << RED << BOLD << "[✘] " << RESET << RED << msg << "\n" << RESET;
+    }
+
+    void printInfo(const std::string& msg) {
+        std::cout << CYAN << BOLD << "[i] " << RESET << CYAN << msg << "\n" << RESET;
+    }
+}
+
 #ifdef _WIN32
-    system("cls");
+void enableVirtualTerminalProcessing() {
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (hOut == INVALID_HANDLE_VALUE) return;
+    DWORD dwMode = 0;
+    if (!GetConsoleMode(hOut, &dwMode)) return;
+    dwMode |= ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+    SetConsoleMode(hOut, dwMode);
+}
 #else
-    system("clear");
+void enableVirtualTerminalProcessing() {}
 #endif
+
+// --- GENERAL UTILITY FUNCTIONS ---
+void clearScreen() {
+    std::cout << "\033[2J\033[1;1H";
 }
 
 void sleepMs(int ms) {
@@ -33,6 +80,226 @@ void flushInput() {
     std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
 }
 
+bool safeStoi(const std::string& str, int& outVal) {
+    try {
+        outVal = std::stoi(str);
+        return true;
+    } catch (...) {
+        outVal = 0;
+        return false;
+    }
+}
+
+bool safeStod(const std::string& str, double& outVal) {
+    try {
+        outVal = std::stod(str);
+        return true;
+    } catch (...) {
+        outVal = 0.0;
+        return false;
+    }
+}
+
+std::string trim(const std::string& str) {
+    size_t first = str.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return "";
+    size_t last = str.find_last_not_of(" \t\r\n");
+    return str.substr(first, last - first + 1);
+}
+
+bool sanitizeUsername(const std::string& username) {
+    if (username.empty() || username.length() > 30) return false;
+    for (char c : username) {
+        if (!std::isalnum(c) && c != '_') return false;
+    }
+    return true;
+}
+
+bool isValidCNIC(const std::string& cnic) {
+    if (cnic.length() != 15) return false;
+    for (int i = 0; i < 15; ++i) {
+        if (i == 5 || i == 13) {
+            if (cnic[i] != '-') return false;
+        } else {
+            if (!std::isdigit(cnic[i])) return false;
+        }
+    }
+    return true;
+}
+
+bool isValidPhone(const std::string& phone) {
+    if (phone.length() != 12) return false;
+    for (int i = 0; i < 12; ++i) {
+        if (i == 4) {
+            if (phone[i] != '-') return false;
+        } else {
+            if (!std::isdigit(phone[i])) return false;
+        }
+    }
+    return true;
+}
+
+bool isValidName(const std::string& name) {
+    std::string trimmed = trim(name);
+    if (trimmed.empty()) return false;
+    for (char c : trimmed) {
+        if (!std::isalpha(c) && c != ' ') return false;
+    }
+    return true;
+}
+
+void initDirectories() {
+    std::filesystem::create_directories("data/users");
+    std::filesystem::create_directories("data/seats");
+}
+
+// --- SHA-256 ENCRYPTION CLASS ---
+class SHA256 {
+private:
+    typedef unsigned char uint8;
+    typedef unsigned int uint32;
+    typedef unsigned long long uint64;
+
+    const static uint32 sha256_k[];
+    static const unsigned int SHA224_256_BLOCK_SIZE = (512/8);
+
+    uint32 m_h[8];
+    uint8 m_data[64];
+    uint32 m_len;
+    uint64 m_tot_len;
+
+    void transform(const uint8 *message, uint32 block_nb) {
+        uint32 w[64];
+        uint32 wv[8];
+        uint32 t1, t2;
+        int i, j;
+        for (uint32 b = 0; b < block_nb; b++) {
+            const uint8 *sub_message = message + b * 64;
+            for (i = 0; i < 16; i++) {
+                w[i] = ((uint32)sub_message[i*4] << 24)
+                     | ((uint32)sub_message[i*4 + 1] << 16)
+                     | ((uint32)sub_message[i*4 + 2] << 8)
+                     | ((uint32)sub_message[i*4 + 3]);
+            }
+            for (i = 16; i < 64; i++) {
+                w[i] = s1(w[i-2]) + w[i-7] + s0(w[i-15]) + w[i-16];
+            }
+            for (j = 0; j < 8; j++) {
+                wv[j] = m_h[j];
+            }
+            for (i = 0; i < 64; i++) {
+                t1 = wv[7] + choose(wv[4], wv[5], wv[6]) + sig1(wv[4]) + sha256_k[i] + w[i];
+                t2 = sig0(wv[0]) + maj(wv[0], wv[1], wv[2]);
+                wv[7] = wv[6];
+                wv[6] = wv[5];
+                wv[5] = wv[4];
+                wv[4] = wv[3] + t1;
+                wv[3] = wv[2];
+                wv[2] = wv[1];
+                wv[1] = wv[0];
+                wv[0] = t1 + t2;
+            }
+            for (i = 0; i < 8; i++) {
+                m_h[i] += wv[i];
+            }
+        }
+    }
+
+    static inline uint32 rotr(uint32 x, uint32 n) { return (x >> n) | (x << (32 - n)); }
+    static inline uint32 choose(uint32 x, uint32 y, uint32 z) { return (x & y) ^ (~x & z); }
+    static inline uint32 maj(uint32 x, uint32 y, uint32 z) { return (x & y) ^ (x & z) ^ (y & z); }
+    static inline uint32 sig0(uint32 x) { return rotr(x, 2) ^ rotr(x, 13) ^ rotr(x, 22); }
+    static inline uint32 sig1(uint32 x) { return rotr(x, 6) ^ rotr(x, 11) ^ rotr(x, 25); }
+    static inline uint32 s0(uint32 x) { return rotr(x, 7) ^ rotr(x, 18) ^ (x >> 3); }
+    static inline uint32 s1(uint32 x) { return rotr(x, 17) ^ rotr(x, 19) ^ (x >> 10); }
+
+public:
+    void init() {
+        m_h[0] = 0x6a09e667;
+        m_h[1] = 0xbb67ae85;
+        m_h[2] = 0x3c6ef372;
+        m_h[3] = 0xa54ff53a;
+        m_h[4] = 0x510e527f;
+        m_h[5] = 0x9b05688c;
+        m_h[6] = 0x1f83d9ab;
+        m_h[7] = 0x5be0cd19;
+        m_len = 0;
+        m_tot_len = 0;
+    }
+
+    void update(const uint8 *message, uint32 len) {
+        uint32 block_nb;
+        uint32 new_len, rem_len, tmp_len;
+        const uint8 *shifted_message;
+        tmp_len = SHA224_256_BLOCK_SIZE - m_len;
+        rem_len = len < tmp_len ? len : tmp_len;
+        std::memcpy(&m_data[m_len], message, rem_len);
+        if (m_len + len < SHA224_256_BLOCK_SIZE) {
+            m_len += len;
+            return;
+        }
+        new_len = len - rem_len;
+        block_nb = new_len / SHA224_256_BLOCK_SIZE;
+        shifted_message = message + rem_len;
+        transform(m_data, 1);
+        transform(shifted_message, block_nb);
+        rem_len = new_len % SHA224_256_BLOCK_SIZE;
+        std::memcpy(m_data, shifted_message + block_nb * SHA224_256_BLOCK_SIZE, rem_len);
+        m_len = rem_len;
+        m_tot_len += (block_nb + 1) * SHA224_256_BLOCK_SIZE;
+    }
+
+    void final(uint8 *digest) {
+        uint32 block_nb;
+        uint32 pm_len;
+        uint64 len_b;
+        block_nb = (1 + ((SHA224_256_BLOCK_SIZE - 9) < m_len));
+        len_b = (m_tot_len + m_len) << 3;
+        pm_len = block_nb * SHA224_256_BLOCK_SIZE;
+        std::memset(m_data + m_len, 0, pm_len - m_len);
+        m_data[m_len] = 0x80;
+        m_data[pm_len - 8] = (uint8)(len_b >> 56);
+        m_data[pm_len - 7] = (uint8)(len_b >> 48);
+        m_data[pm_len - 6] = (uint8)(len_b >> 40);
+        m_data[pm_len - 5] = (uint8)(len_b >> 32);
+        m_data[pm_len - 4] = (uint8)(len_b >> 24);
+        m_data[pm_len - 3] = (uint8)(len_b >> 16);
+        m_data[pm_len - 2] = (uint8)(len_b >> 8);
+        m_data[pm_len - 1] = (uint8)(len_b);
+        transform(m_data, block_nb);
+        for (int i = 0 ; i < 8; i++) {
+            digest[i*4]     = (uint8)(m_h[i] >> 24);
+            digest[i*4 + 1] = (uint8)(m_h[i] >> 16);
+            digest[i*4 + 2] = (uint8)(m_h[i] >> 8);
+            digest[i*4 + 3] = (uint8)(m_h[i]);
+        }
+    }
+};
+
+const unsigned int SHA256::sha256_k[] = {
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+};
+
+std::string hashPassword(const std::string& input) {
+    SHA256 ctx;
+    ctx.init();
+    ctx.update((const unsigned char*)input.c_str(), input.length());
+    unsigned char digest[32];
+    ctx.final(digest);
+    std::stringstream ss;
+    for (int i = 0; i < 32; ++i) {
+        ss << std::hex << std::setw(2) << std::setfill('0') << (int)digest[i];
+    }
+    return ss.str();
+}
+
 // --- DATA MODELS ---
 class User {
 public:
@@ -42,14 +309,15 @@ public:
     std::string gender;
     std::string cnic;
     std::string phoneNo;
-    std::string password;
+    std::string password; // Stored as SHA-256 hash
     double bankBalance = 0.0;
     bool specialProtocol = false;
     int fileOpenCount = 0;
     int balanceCheckCount = 0;
 
     void saveToFile() const {
-        std::ofstream outFile(username + ".txt");
+        if (!sanitizeUsername(username)) return;
+        std::ofstream outFile("data/users/" + username + ".txt");
         if (outFile.is_open()) {
             outFile << "Username: " << username << "\n"
                     << "Name: " << name << "\n"
@@ -66,7 +334,8 @@ public:
     }
 
     static bool loadFromFile(const std::string& userStr, User& outUser) {
-        std::ifstream inFile(userStr + ".txt");
+        if (!sanitizeUsername(userStr)) return false;
+        std::ifstream inFile("data/users/" + userStr + ".txt");
         if (!inFile.is_open()) return false;
 
         std::string line;
@@ -78,22 +347,23 @@ public:
             
             if (key == "Username") outUser.username = val;
             else if (key == "Name") outUser.name = val;
-            else if (key == "Age") outUser.age = std::stoi(val);
+            else if (key == "Age") safeStoi(val, outUser.age);
             else if (key == "Gender") outUser.gender = val;
             else if (key == "CNIC") outUser.cnic = val;
             else if (key == "Phone Number") outUser.phoneNo = val;
             else if (key == "Password") outUser.password = val;
-            else if (key == "Bank Balance") outUser.bankBalance = std::stod(val);
+            else if (key == "Bank Balance") safeStod(val, outUser.bankBalance);
             else if (key == "Special Protocol") outUser.specialProtocol = (val == "Yes");
-            else if (key == "File Open Count") outUser.fileOpenCount = std::stoi(val);
-            else if (key == "Balance Check Count") outUser.balanceCheckCount = std::stoi(val);
+            else if (key == "File Open Count") safeStoi(val, outUser.fileOpenCount);
+            else if (key == "Balance Check Count") safeStoi(val, outUser.balanceCheckCount);
         }
         return true;
     }
 
     static bool isUsernameUnique(const std::string& username) {
-        std::ifstream file(username + ".txt");
-        return !file.is_open(); // Unique if file does NOT exist
+        if (!sanitizeUsername(username)) return false;
+        std::ifstream file("data/users/" + username + ".txt");
+        return !file.is_open();
     }
 };
 
@@ -112,30 +382,47 @@ private:
     std::vector<Flight> domesticFlights;
     std::vector<Flight> internationalFlights;
 
-    const double BUSINESS_PRICE = 399.0;
-    const double FIRST_CLASS_PRICE = 199.0;
-    const double ECONOMY_PRICE = 99.0;
-    const double WINDOW_EXTRA = 25.0;
+    static constexpr double BUSINESS_PRICE = 399.0;
+    static constexpr double FIRST_CLASS_PRICE = 199.0;
+    static constexpr double ECONOMY_PRICE = 99.0;
+    static constexpr double WINDOW_EXTRA = 25.0;
 
     void displaySeats(const std::vector<std::string>& seats, int choice) {
-        std::cout << "    12 345 67\n";
-        std::cout << "    ---------\n";
+        std::cout << "        1  2   3  4  5   6  7\n";
+        std::cout << "      +---------------------+\n";
         char rowLabels[] = {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'};
         
         for (int i = 0; i < 9; i++) {
             if ((choice == 1 && i > 2) || (choice == 2 && (i < 3 || i > 5)) || (choice == 3 && i < 6)) {
                 continue; // Skip irrelevant class rows
             }
-            std::cout << rowLabels[i] << "   ";
+            std::cout << "  " << TUI::CYAN << rowLabels[i] << TUI::RESET << "   | ";
             const std::string& r = seats[i];
-            // Format 7 chars visually into blocks: XX XXX XX
-            std::cout << r.substr(0, 2) << " " << r.substr(2, 3) << " " << r.substr(5, 2) << "\n";
+            
+            auto printSeat = [](char s) {
+                if (s == '0') {
+                    std::cout << TUI::GREEN << "O" << TUI::RESET;
+                } else {
+                    std::cout << TUI::RED << "X" << TUI::RESET;
+                }
+            };
+            
+            printSeat(r[0]); std::cout << "  ";
+            printSeat(r[1]); std::cout << "   ";
+            printSeat(r[2]); std::cout << "  ";
+            printSeat(r[3]); std::cout << "  ";
+            printSeat(r[4]); std::cout << "   ";
+            printSeat(r[5]); std::cout << "  ";
+            printSeat(r[6]);
+            std::cout << " |\n";
         }
+        std::cout << "      +---------------------+\n";
+        std::cout << "      (" << TUI::GREEN << "O" << TUI::RESET << " = Available, " << TUI::RED << "X" << TUI::RESET << " = Booked)\n\n";
     }
 
     void loadSeats(const std::string& filename, std::vector<std::string>& seats) {
         std::ifstream file(filename);
-        if (!file.is_open()) return; // If doesn't exist, keeps default "0000000"
+        if (!file.is_open()) return; // Keeps default "0000000"
 
         std::string line;
         int i = 0;
@@ -151,8 +438,14 @@ private:
     }
 
     void processBooking(User& user, const Flight& flight, int timingIndex) {
-        std::string filename = flight.destination + "_" + std::to_string(timingIndex + 1) + ".txt";
-        std::vector<std::string> seats(9, "0000000"); // 9 rows, 7 columns mapping
+        // Safe sanitization of path construction parameters
+        std::string sanitizedDest = flight.destination;
+        sanitizedDest.erase(std::remove_if(sanitizedDest.begin(), sanitizedDest.end(), [](char c) {
+            return !std::isalnum(c) && c != '_';
+        }), sanitizedDest.end());
+
+        std::string filename = "data/seats/" + sanitizedDest + "_" + std::to_string(timingIndex + 1) + ".txt";
+        std::vector<std::string> seats(9, "0000000");
         loadSeats(filename, seats);
 
         double totalBill = 0;
@@ -160,16 +453,18 @@ private:
 
         while (true) {
             clearScreen();
+            TUI::drawHeader("SEAT SELECTION");
             std::cout << "Available Classes and Prices:\n";
             std::cout << "1. Business Class (Rows A-C) - $" << BUSINESS_PRICE << "\n";
             std::cout << "2. First Class (Rows D-F) - $" << FIRST_CLASS_PRICE << "\n";
             std::cout << "3. Economy Class (Rows G-I) - $" << ECONOMY_PRICE << "\n";
-            std::cout << "Extra Cost for Window Seats: $" << WINDOW_EXTRA << "\n\n";
+            std::cout << "Extra Cost for Window Seats: $" << WINDOW_EXTRA << "\n";
+            TUI::drawLine();
 
             int choice;
             std::cout << "Select class (1-3): ";
             if (!(std::cin >> choice) || choice < 1 || choice > 3) {
-                std::cout << "Invalid input. Redirecting...\n";
+                TUI::printError("Invalid input. Redirecting...");
                 flushInput(); sleepMs(1500); continue;
             }
 
@@ -186,77 +481,104 @@ private:
             int row = rowChar - 'A';
 
             if (row < rowStart - 'A' || row > rowEnd - 'A') {
-                std::cout << "Invalid row. Redirecting...\n";
+                TUI::printError("Invalid row selected. Redirecting...");
                 flushInput(); sleepMs(1500); continue;
             }
 
             std::cout << "Enter column (1-7): ";
             int col;
             if (!(std::cin >> col) || col < 1 || col > 7) {
-                std::cout << "Invalid column. Redirecting...\n";
+                TUI::printError("Invalid column selected. Redirecting...");
                 flushInput(); sleepMs(1500); continue;
             }
             
-            int actualCol = col - 1; // Convert 1-7 to 0-6 index
+            int actualCol = col - 1;
 
             if (seats[row][actualCol] == '1') {
-                std::cout << "Seat already booked. Redirecting...\n";
+                TUI::printError("Seat already booked. Redirecting...");
                 sleepMs(1500); continue;
             }
 
             seats[row][actualCol] = '1';
-            std::cout << "Seat booked successfully!\n";
+            TUI::printSuccess("Seat booked successfully in memory!");
             
             totalBill += (choice == 1) ? BUSINESS_PRICE : (choice == 2) ? FIRST_CLASS_PRICE : ECONOMY_PRICE;
-            if (actualCol == 0 || actualCol == 6) { // Windows are boundaries
+            if (actualCol == 0 || actualCol == 6) {
                 windowSeats++;
                 totalBill += WINDOW_EXTRA;
             }
 
-            std::cout << "1. Book more\n2. Finish and Checkout\nChoice: ";
+            std::cout << "\n1. Book another seat\n2. Finish and Checkout\nChoice: ";
             int nextAction;
-            std::cin >> nextAction;
+            if (!(std::cin >> nextAction)) {
+                flushInput();
+                break;
+            }
             if (nextAction == 2) break;
         }
 
-        // Apply Disount logic correctly to the BILL
+        // Apply Discount logic correctly to the BILL (Securely capped at 50% max discount)
         double discountedBill = totalBill;
+        double discountFactor = 0.0;
+
         if (user.specialProtocol) {
-            discountedBill -= (discountedBill * 0.20);
+            discountFactor += 0.20;
         }
+        
+        double loyaltyDiscount = 0.0;
         if (user.balanceCheckCount > 10) {
-            discountedBill -= (discountedBill * 0.05);
-            discountedBill -= (discountedBill * 0.02 * (user.balanceCheckCount / 5));
+            loyaltyDiscount += 0.05;
+            loyaltyDiscount += (0.02 * (user.balanceCheckCount / 5));
         }
         if (user.fileOpenCount > 20) {
-            discountedBill -= (discountedBill * 0.05);
-            discountedBill -= (discountedBill * 0.02 * (user.fileOpenCount / 5));
+            loyaltyDiscount += 0.05;
+            loyaltyDiscount += (0.02 * (user.fileOpenCount / 5));
+        }
+
+        // Cap loyalty discount at 30% and total discount at 50%
+        if (loyaltyDiscount > 0.30) {
+            loyaltyDiscount = 0.30;
+        }
+        discountFactor += loyaltyDiscount;
+
+        if (discountFactor > 0.50) {
+            discountFactor = 0.50;
+        }
+
+        discountedBill -= (totalBill * discountFactor);
+        if (discountedBill < 0.0) {
+            discountedBill = 0.0;
         }
         
         double finalBill = discountedBill;
         double discountAmount = totalBill - discountedBill;
 
         clearScreen();
+        TUI::drawHeader("BOOKING RECEIPT");
         std::cout << std::fixed << std::setprecision(2);
-        std::cout << "\n------ Receipt ------\n";
-        std::cout << "Destination: " << flight.destination << "\n";
-        std::cout << "Timing: " << flight.timings[timingIndex] << "\n";
-        std::cout << "Total initial bill: $" << totalBill << "\n";
+        std::cout << "Destination:       " << TUI::YELLOW << flight.destination << TUI::RESET << "\n";
+        std::cout << "Timing:            " << flight.timings[timingIndex] << "\n";
+        std::cout << "Total Initial Bill: $" << totalBill << "\n";
         
-        if (discountAmount > 0) std::cout << "Discounts applied: -$" << discountAmount << "\n";
-        std::cout << "Final Bill: $" << finalBill << "\n";
+        if (discountAmount > 0) {
+            std::cout << "Discounts Applied: -$" << TUI::GREEN << discountAmount << TUI::RESET << " (" << (discountFactor * 100) << "% off)\n";
+        }
+        std::cout << "Final Bill:        " << TUI::BOLD << TUI::CYAN << "$" << finalBill << TUI::RESET << "\n";
+        TUI::drawLine();
 
         if (user.bankBalance >= finalBill) {
             user.bankBalance -= finalBill;
-            saveSeats(filename, seats); // Apply transaction only if they have enough balance
+            saveSeats(filename, seats);
             user.saveToFile();
-            std::cout << "Payment successful! Remaining bank balance: $" << user.bankBalance << "\n";
+            TUI::printSuccess("Payment successful!");
+            std::cout << "Remaining bank balance: $" << TUI::GREEN << user.bankBalance << TUI::RESET << "\n";
         } else {
-            std::cout << "Payment failed! Insufficient bank balance ($" << user.bankBalance << ").\n";
+            TUI::printError("Payment failed! Insufficient bank balance.");
+            std::cout << "Required: $" << finalBill << " | Available: $" << user.bankBalance << "\n";
             std::cout << "Booking canceled.\n";
         }
         
-        std::cout << "Press Enter to continue...";
+        std::cout << "\nPress Enter to return to the menu...";
         flushInput(); std::cin.get();
     }
 
@@ -277,44 +599,59 @@ public:
 
     void displayFlights(bool isDomestic) {
         const auto& flights = isDomestic ? domesticFlights : internationalFlights;
-        std::cout << std::left << std::setw(15) << "Destination" 
-                  << std::setw(12) << "Timing 1" << std::setw(12) << "Timing 2" 
-                  << std::setw(12) << "Timing 3" << std::setw(12) << "Timing 4" << "\n";
-        std::cout << std::string(63, '-') << "\n";
+        TUI::drawHeader(isDomestic ? "DOMESTIC FLIGHTS" : "INTERNATIONAL FLIGHTS");
+        std::cout << std::left << std::setw(6) << "ID" 
+                  << std::setw(16) << "Destination" 
+                  << std::setw(13) << "Timing 1" << std::setw(13) << "Timing 2" 
+                  << std::setw(13) << "Timing 3" << std::setw(13) << "Timing 4" << "\n";
+        TUI::drawLine();
         
         for (size_t i = 0; i < flights.size(); ++i) {
-            std::cout << i + 1 << ". " << std::left << std::setw(12) << flights[i].destination;
-            for (const auto& t : flights[i].timings) std::cout << std::setw(12) << t;
+            std::cout << std::left << std::setw(6) << (i + 1)
+                      << TUI::YELLOW << std::setw(16) << flights[i].destination << TUI::RESET;
+            for (const auto& t : flights[i].timings) std::cout << std::setw(13) << t;
             std::cout << "\n";
         }
+        TUI::drawLine();
     }
 
     void bookFlight(User& user) {
         while (true) {
             clearScreen();
-            std::cout << "Select flight type:\n1. Domestic\n2. International\n3. Back\nChoice: ";
+            TUI::drawHeader("BOOK A FLIGHT");
+            std::cout << "1. Domestic Flights\n2. International Flights\n3. Back\n";
+            TUI::drawLine();
+            std::cout << "Choice: ";
             int type;
-            if (!(std::cin >> type) || type < 1 || type > 3) { flushInput(); continue; }
+            if (!(std::cin >> type) || type < 1 || type > 3) { 
+                TUI::printError("Invalid selection. Try again.");
+                flushInput(); sleepMs(1000); continue; 
+            }
             if (type == 3) return;
             
             bool isDom = (type == 1);
-            std::cout << "\n";
+            const auto& flightsList = isDom ? domesticFlights : internationalFlights;
+            
+            clearScreen();
             displayFlights(isDom);
             
-            std::cout << "\nSelect a flight destination (1-5): ";
+            std::cout << "\nSelect a flight destination (1-" << flightsList.size() << "): ";
             int fIndex;
-            if (!(std::cin >> fIndex) || fIndex < 1 || fIndex > 5) {
-                std::cout << "Invalid selection.\n"; flushInput(); sleepMs(1000); continue;
+            if (!(std::cin >> fIndex) || fIndex < 1 || fIndex > (int)flightsList.size()) {
+                TUI::printError("Invalid selection."); 
+                flushInput(); sleepMs(1000); continue;
             }
             
-            std::cout << "Select a timing (1-4): ";
+            const Flight& flight = flightsList[fIndex - 1];
+            
+            std::cout << "Select a timing (1-" << flight.timings.size() << "): ";
             int tIndex;
-            if (!(std::cin >> tIndex) || tIndex < 1 || tIndex > 4) {
-                std::cout << "Invalid timing.\n"; flushInput(); sleepMs(1000); continue;
+            if (!(std::cin >> tIndex) || tIndex < 1 || tIndex > (int)flight.timings.size()) {
+                TUI::printError("Invalid timing."); 
+                flushInput(); sleepMs(1000); continue;
             }
             
-            const Flight& flight = isDom ? domesticFlights[fIndex - 1] : internationalFlights[fIndex - 1];
-            std::cout << "Loading. Please wait...\n";
+            std::cout << "\n" << TUI::CYAN << "Checking status. Please wait..." << TUI::RESET << "\n";
             sleepMs(1000);
             processBooking(user, flight, tIndex - 1);
             return;
@@ -326,97 +663,116 @@ public:
 void signUp() {
     User user;
     clearScreen();
-    std::cout << "--- SIGN UP ---\n";
+    TUI::drawHeader("REGISTRATION SYSTEM");
     
     while (true) {
         std::cout << "Enter a unique Username: ";
         std::cin >> user.username;
+        if (!sanitizeUsername(user.username)) {
+            TUI::printError("Invalid username! Only alphanumeric characters and underscores are allowed (no spaces, max 30 chars).");
+            continue;
+        }
         if (User::isUsernameUnique(user.username)) break;
-        std::cout << "Username already exists.\n";
+        TUI::printError("Username already exists. Please choose another.");
     }
     
     flushInput();
-    std::cout << "Enter your Name (alphabets only): ";
+    std::cout << "Enter your Full Name (letters & spaces only): ";
     while (true) {
         std::getline(std::cin, user.name);
-        bool valid = true;
-        for (char c : user.name) {
-            if (!std::isalpha(c) && c != ' ') { valid = false; break; }
+        if (isValidName(user.name)) {
+            user.name = trim(user.name);
+            break;
         }
-        if (valid && !user.name.empty()) break;
-        std::cout << "Invalid name. Please enter only alphabets: ";
+        TUI::printError("Invalid name format. Letters and spaces only: ");
     }
     
     std::cout << "Enter your Age (5-79): ";
     while (!(std::cin >> user.age) || user.age < 5 || user.age > 79) {
-        std::cout << "Invalid age. Enter a number between 5 and 79: ";
+        TUI::printError("Invalid age. Enter a number between 5 and 79: ");
         flushInput();
     }
     
     flushInput();
     std::cout << "Enter your Gender (Male/Female): ";
     while (true) {
-        std::getline(std::cin, user.gender);
-        std::string lower = user.gender;
+        std::string genderIn;
+        std::getline(std::cin, genderIn);
+        std::string lower = trim(genderIn);
         std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
         if (lower == "male" || lower == "female") {
             user.gender = (lower == "male") ? "Male" : "Female";
             break;
         }
-        std::cout << "Invalid gender. Please enter 'Male' or 'Female': ";
+        TUI::printError("Invalid gender. Please enter 'Male' or 'Female': ");
     }
     
     std::cout << "Enter your CNIC number (XXXXX-XXXXXXX-X): ";
     while (true) {
         std::cin >> user.cnic;
-        if (user.cnic.length() == 15 && user.cnic[5] == '-' && user.cnic[13] == '-') break;
-        std::cout << "Invalid CNIC format. Follow XXXXX-XXXXXXX-X: ";
+        if (isValidCNIC(user.cnic)) break;
+        TUI::printError("Invalid CNIC format. Follow XXXXX-XXXXXXX-X (digits only with correct hyphen placement): ");
     }
     
-    std::cout << "Enter your Phone Number (0333-XXXXXXX): ";
+    std::cout << "Enter your Phone Number (03XX-XXXXXXX): ";
     while (true) {
         std::cin >> user.phoneNo;
-        if (user.phoneNo.length() == 12 && user.phoneNo[4] == '-') break;
-        std::cout << "Invalid format. Follow 0333-XXXXXXX: ";
+        if (isValidPhone(user.phoneNo)) break;
+        TUI::printError("Invalid format. Follow XXXX-XXXXXXX (e.g., 0333-1234567): ");
     }
     
     flushInput();
     std::cout << "Enter a Password: ";
-    std::getline(std::cin, user.password);
+    std::string rawPassword;
+    std::getline(std::cin, rawPassword);
+    user.password = hashPassword(rawPassword);
     
-    std::cout << "Enter your initial Bank Balance: ";
+    std::cout << "Enter your initial Bank Balance ($): ";
     while (!(std::cin >> user.bankBalance) || user.bankBalance < 0) {
-        std::cout << "Invalid balance. Enter a non-negative number: ";
+        TUI::printError("Invalid balance. Enter a non-negative number: ");
         flushInput();
     }
     
-    std::cout << "Are you from any of the following professions?\n";
-    std::cout << "1. Army Official\n2. Judiciary Person\n3. Bureaucrat\n4. Politician\n5. Staff Member\n6. None of them\nChoice: ";
+    std::cout << "\nAre you from any of the following professions?\n";
+    std::cout << "1. Army Official\n2. Judiciary Person\n3. Bureaucrat\n4. Politician\n5. Staff Member\n6. None of them\n";
+    TUI::drawLine();
+    std::cout << "Choice: ";
     int prof;
     if (!(std::cin >> prof)) { flushInput(); prof = 6; }
     user.specialProtocol = (prof >= 1 && prof <= 5);
     
     user.saveToFile();
     
-    // Add logic to save inside general username db
-    std::ofstream usernamesFile("usernames.txt", std::ios::app);
-    if(usernamesFile.is_open()) usernamesFile << user.username << "\n";
+    // Save to the usernames index list file inside data folder
+    std::ofstream usernamesFile("data/usernames.txt", std::ios::app);
+    if (usernamesFile.is_open()) {
+        usernamesFile << user.username << "\n";
+    }
     
-    std::cout << "\nAccount created successfully! Press Enter to continue...";
+    TUI::printSuccess("Account created successfully!");
+    std::cout << "Press Enter to return to the main menu...";
     flushInput(); std::cin.get();
 }
 
 bool login(User& loggedInUser) {
     clearScreen();
-    std::cout << "--- LOG IN ---\n";
+    TUI::drawHeader("LOGIN SYSTEM");
     std::string inputUsername, inputPassword;
     
     std::cout << "Enter your Username: ";
     std::cin >> inputUsername;
     
+    if (!sanitizeUsername(inputUsername)) {
+        TUI::printError("Invalid username input.");
+        std::cout << "Press Enter to continue...";
+        flushInput(); std::cin.get();
+        return false;
+    }
+    
     User tempUser;
     if (!User::loadFromFile(inputUsername, tempUser)) {
-        std::cout << "Error: Username not found.\nPress Enter to continue...";
+        TUI::printError("Username not found.");
+        std::cout << "Press Enter to continue...";
         flushInput(); std::cin.get();
         return false;
     }
@@ -424,15 +780,18 @@ bool login(User& loggedInUser) {
     std::cout << "Enter your Password: ";
     std::cin >> inputPassword;
     
-    if (tempUser.password == inputPassword) {
+    if (tempUser.password == hashPassword(inputPassword)) {
         loggedInUser = tempUser;
         loggedInUser.fileOpenCount++;
         loggedInUser.saveToFile();
-        std::cout << "Login successful! Press Enter to continue...";
+        
+        TUI::printSuccess("Login successful!");
+        std::cout << "Press Enter to continue to booking system...";
         flushInput(); std::cin.get();
         return true;
     } else {
-        std::cout << "Error: Invalid credentials.\nPress Enter to continue...";
+        TUI::printError("Invalid credentials.");
+        std::cout << "Press Enter to continue...";
         flushInput(); std::cin.get();
         return false;
     }
@@ -442,11 +801,13 @@ void flightMenu(User& user) {
     AirlineBookingSystem abs;
     while (true) {
         clearScreen();
-        std::cout << "\nWelcome, " << user.name << "! Select an option:\n";
-        std::cout << "1. Book a Flight\n";
-        std::cout << "2. View Flight Menu\n";
-        std::cout << "3. Check Your Balance\n";
-        std::cout << "4. Exit Booking System\n";
+        TUI::drawHeader("AERIUS BOOKING PORTAL");
+        std::cout << "Welcome back, " << TUI::BOLD << TUI::YELLOW << user.name << TUI::RESET << "!\n\n";
+        std::cout << "1. Book a Flight Ticket\n";
+        std::cout << "2. View Flight Schedules\n";
+        std::cout << "3. Check Bank Balance\n";
+        std::cout << "4. Logout and Exit Portal\n";
+        TUI::drawLine();
         std::cout << "Choice: ";
         
         int choice;
@@ -457,20 +818,38 @@ void flightMenu(User& user) {
         } else if (choice == 2) {
             while (true) {
                 clearScreen();
-                std::cout << "1. View Domestic Flights\n2. View International Flights\n3. Back\nChoice: ";
+                TUI::drawHeader("FLIGHT SCHEDULE SEARCH");
+                std::cout << "1. Domestic Flights\n2. International Flights\n3. Back\n";
+                TUI::drawLine();
+                std::cout << "Choice: ";
                 int sub;
                 if (!(std::cin >> sub)) { flushInput(); continue; }
-                if (sub == 1) { abs.displayFlights(true); std::cout << "Press Enter..."; flushInput(); std::cin.get(); }
-                else if (sub == 2) { abs.displayFlights(false); std::cout << "Press Enter..."; flushInput(); std::cin.get(); }
+                if (sub == 1) { 
+                    clearScreen();
+                    abs.displayFlights(true); 
+                    std::cout << "\nPress Enter to go back..."; 
+                    flushInput(); std::cin.get(); 
+                }
+                else if (sub == 2) { 
+                    clearScreen();
+                    abs.displayFlights(false); 
+                    std::cout << "\nPress Enter to go back..."; 
+                    flushInput(); std::cin.get(); 
+                }
                 else break;
             }
         } else if (choice == 3) {
             user.balanceCheckCount++;
             user.saveToFile();
-            std::cout << "Current bank balance: $" << std::fixed << std::setprecision(2) << user.bankBalance << "\n";
-            std::cout << "Press Enter to continue...";
+            clearScreen();
+            TUI::drawHeader("ACCOUNT BALANCE");
+            std::cout << "Current Account Balance: " << TUI::BOLD << TUI::GREEN << "$" << std::fixed << std::setprecision(2) << user.bankBalance << TUI::RESET << "\n";
+            std::cout << "Total balance checks conducted: " << user.balanceCheckCount << "\n";
+            std::cout << "\nPress Enter to continue...";
             flushInput(); std::cin.get();
         } else if (choice == 4) {
+            TUI::printInfo("Logging out of portal...");
+            sleepMs(1000);
             break;
         }
     }
@@ -478,22 +857,27 @@ void flightMenu(User& user) {
 
 // --- MAIN RUNNER ---
 int main() {
+    enableVirtualTerminalProcessing();
+    initDirectories();
+    
     clearScreen();
-    std::cout << "\t\t\t\tAerius - Your Wings to Seamless Travel.\t\t\t\t\n";
-    std::cout << "Press Enter to continue...";
+    std::cout << TUI::CYAN << TUI::BOLD << "\n\t\tAerius - Your Wings to Seamless Travel.\t\t\n" << TUI::RESET;
+    std::cout << "\t----------------------------------------------------\n";
+    std::cout << "\tPress Enter to launch application...";
     std::cin.get();
     
     clearScreen();
-    std::cout << "Loading... Please wait.\n";
-    sleepMs(1500);
+    std::cout << "Initializing system modules... Please wait.\n";
+    sleepMs(1000);
     
     while (true) {
         clearScreen();
-        std::cout << "Welcome to our App - Make Your Plans Practical\n";
-        std::cout << "1. SIGN-UP\n";
-        std::cout << "2. LOG-IN\n";
-        std::cout << "3. Exit\n";
-        std::cout << "Enter your choice (1, 2, or 3): ";
+        TUI::drawHeader("AERIUS FLIGHT BOOKING SYSTEM");
+        std::cout << "1. REGISTER NEW ACCOUNT\n";
+        std::cout << "2. PORTAL LOGIN\n";
+        std::cout << "3. EXIT APPLICATION\n";
+        TUI::drawLine();
+        std::cout << "Choice (1-3): ";
         
         int choice;
         if (!(std::cin >> choice)) {
@@ -505,9 +889,14 @@ int main() {
             signUp();
         } else if (choice == 2) {
             User user;
-            if (login(user)) flightMenu(user);
+            if (login(user)) {
+                flightMenu(user);
+            }
         } else if (choice == 3) {
-            std::cout << "Exiting the program. Safe travels!\n";
+            clearScreen();
+            TUI::drawHeader("THANK YOU FOR FLYING AERIUS");
+            std::cout << TUI::GREEN << "Exiting application. Have a safe and seamless journey!\n" << TUI::RESET;
+            sleepMs(1500);
             break;
         }
     }

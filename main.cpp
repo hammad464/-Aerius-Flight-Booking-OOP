@@ -861,7 +861,7 @@ void signUp() {
   std::string rawPassword;
   std::getline(std::cin, rawPassword);
   user.password =
-      hashPassword(rawPassword); // Securely record password hash signature
+      hashPassword(rawPassword); // Securely record password hash signature.
 
   std::cout << "Enter your initial Bank Balance ($): ";
   while (!(std::cin >> user.bankBalance) || user.bankBalance < 0) {
@@ -895,7 +895,7 @@ void signUp() {
   std::cin.get();
 }
 
-// Handles user sign-in validation via password hashing verification
+// Handles user sign-in validation via password hashing verification.
 bool login(User &loggedInUser) {
   clearScreen();
   TUI::drawHeader("LOGIN SYSTEM");

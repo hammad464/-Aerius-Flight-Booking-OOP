@@ -30,6 +30,7 @@ namespace TUI {
     const std::string CYAN    = "\033[36m";
     const std::string WHITE   = "\033[37m";
 
+    // Renders a stylized block header for terminal menus
     void drawHeader(const std::string& title) {
         std::cout << BLUE << BOLD << "\n=========================================================\n";
         std::cout << "                 " << CYAN << title << "\n";
@@ -53,6 +54,7 @@ namespace TUI {
     }
 }
 
+// Configures console mode on Windows to native ANSI escape sequence support
 #ifdef _WIN32
 void enableVirtualTerminalProcessing() {
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -67,6 +69,8 @@ void enableVirtualTerminalProcessing() {}
 #endif
 
 // --- GENERAL UTILITY FUNCTIONS ---
+
+// Instant screen clear using ANSI escape sequences (bypasses high overhead of spawning system shell)
 void clearScreen() {
     std::cout << "\033[2J\033[1;1H";
 }
@@ -75,11 +79,13 @@ void sleepMs(int ms) {
     std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 }
 
+// Flushes standard input buffer to recover from invalid format inputs
 void flushInput() {
     std::cin.clear();
     std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
 }
 
+// Exception-safe string-to-integer conversion (prevents crashes from corrupt DB files)
 bool safeStoi(const std::string& str, int& outVal) {
     try {
         outVal = std::stoi(str);
@@ -90,6 +96,7 @@ bool safeStoi(const std::string& str, int& outVal) {
     }
 }
 
+// Exception-safe string-to-double conversion
 bool safeStod(const std::string& str, double& outVal) {
     try {
         outVal = std::stod(str);
@@ -100,6 +107,7 @@ bool safeStod(const std::string& str, double& outVal) {
     }
 }
 
+// Trims leading and trailing whitespace characters
 std::string trim(const std::string& str) {
     size_t first = str.find_first_not_of(" \t\r\n");
     if (first == std::string::npos) return "";
@@ -107,6 +115,7 @@ std::string trim(const std::string& str) {
     return str.substr(first, last - first + 1);
 }
 
+// Prevents directory traversal attacks by limiting usernames to alphanumeric/underscores
 bool sanitizeUsername(const std::string& username) {
     if (username.empty() || username.length() > 30) return false;
     for (char c : username) {
@@ -115,6 +124,7 @@ bool sanitizeUsername(const std::string& username) {
     return true;
 }
 
+// Validates strict CNIC pattern: XXXXX-XXXXXXX-X with all-digit check
 bool isValidCNIC(const std::string& cnic) {
     if (cnic.length() != 15) return false;
     for (int i = 0; i < 15; ++i) {
@@ -127,6 +137,7 @@ bool isValidCNIC(const std::string& cnic) {
     return true;
 }
 
+// Validates strict Phone pattern: XXXX-XXXXXXX with all-digit check
 bool isValidPhone(const std::string& phone) {
     if (phone.length() != 12) return false;
     for (int i = 0; i < 12; ++i) {
@@ -139,6 +150,7 @@ bool isValidPhone(const std::string& phone) {
     return true;
 }
 
+// Enforces name consists only of alphabet letters and spaces
 bool isValidName(const std::string& name) {
     std::string trimmed = trim(name);
     if (trimmed.empty()) return false;
@@ -148,12 +160,13 @@ bool isValidName(const std::string& name) {
     return true;
 }
 
+// Dynamically sets up localized data filesystem structure
 void initDirectories() {
     std::filesystem::create_directories("data/users");
     std::filesystem::create_directories("data/seats");
 }
 
-// --- SHA-256 ENCRYPTION CLASS ---
+// --- SHA-256 CRYPTOGRAPHIC HASH IMPLEMENTATION ---
 class SHA256 {
 private:
     typedef unsigned char uint8;
@@ -168,6 +181,7 @@ private:
     uint32 m_len;
     uint64 m_tot_len;
 
+    // Compresses 512-bit message blocks using logical functions and SHA constants
     void transform(const uint8 *message, uint32 block_nb) {
         uint32 w[64];
         uint32 wv[8];
@@ -287,6 +301,7 @@ const unsigned int SHA256::sha256_k[] = {
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
 };
 
+// Hashes plaintext password string to hexadecimal SHA-256 signature
 std::string hashPassword(const std::string& input) {
     SHA256 ctx;
     ctx.init();
@@ -309,12 +324,13 @@ public:
     std::string gender;
     std::string cnic;
     std::string phoneNo;
-    std::string password; // Stored as SHA-256 hash
+    std::string password; // Saved as SHA-256 hash
     double bankBalance = 0.0;
     bool specialProtocol = false;
     int fileOpenCount = 0;
     int balanceCheckCount = 0;
 
+    // Writes user object fields to data directory safely
     void saveToFile() const {
         if (!sanitizeUsername(username)) return;
         std::ofstream outFile("data/users/" + username + ".txt");
@@ -333,6 +349,7 @@ public:
         }
     }
 
+    // Loads user data from file, utilizing robust parsing helpers
     static bool loadFromFile(const std::string& userStr, User& outUser) {
         if (!sanitizeUsername(userStr)) return false;
         std::ifstream inFile("data/users/" + userStr + ".txt");
@@ -387,6 +404,7 @@ private:
     static constexpr double ECONOMY_PRICE = 99.0;
     static constexpr double WINDOW_EXTRA = 25.0;
 
+    // Renders the seat layout grid using ANSI escape formatting: Green O (open) / Red X (booked)
     void displaySeats(const std::vector<std::string>& seats, int choice) {
         std::cout << "        1  2   3  4  5   6  7\n";
         std::cout << "      +---------------------+\n";
@@ -394,7 +412,7 @@ private:
         
         for (int i = 0; i < 9; i++) {
             if ((choice == 1 && i > 2) || (choice == 2 && (i < 3 || i > 5)) || (choice == 3 && i < 6)) {
-                continue; // Skip irrelevant class rows
+                continue; // Skip rows outside selection class
             }
             std::cout << "  " << TUI::CYAN << rowLabels[i] << TUI::RESET << "   | ";
             const std::string& r = seats[i];
@@ -422,7 +440,7 @@ private:
 
     void loadSeats(const std::string& filename, std::vector<std::string>& seats) {
         std::ifstream file(filename);
-        if (!file.is_open()) return; // Keeps default "0000000"
+        if (!file.is_open()) return;
 
         std::string line;
         int i = 0;
@@ -437,8 +455,9 @@ private:
         for (const auto& row : seats) file << row << "\n";
     }
 
+    // Handles flight seat booking logic, balance deductions, and discount computations
     void processBooking(User& user, const Flight& flight, int timingIndex) {
-        // Safe sanitization of path construction parameters
+        // Sanitize destination to ensure only valid path name is used
         std::string sanitizedDest = flight.destination;
         sanitizedDest.erase(std::remove_if(sanitizedDest.begin(), sanitizedDest.end(), [](char c) {
             return !std::isalnum(c) && c != '_';
@@ -503,7 +522,7 @@ private:
             TUI::printSuccess("Seat booked successfully in memory!");
             
             totalBill += (choice == 1) ? BUSINESS_PRICE : (choice == 2) ? FIRST_CLASS_PRICE : ECONOMY_PRICE;
-            if (actualCol == 0 || actualCol == 6) {
+            if (actualCol == 0 || actualCol == 6) { // Leftmost & rightmost column represent window seats
                 windowSeats++;
                 totalBill += WINDOW_EXTRA;
             }
@@ -517,12 +536,12 @@ private:
             if (nextAction == 2) break;
         }
 
-        // Apply Discount logic correctly to the BILL (Securely capped at 50% max discount)
+        // Apply discount logic and cap total discounts to 50% max to protect ledger integrity
         double discountedBill = totalBill;
         double discountFactor = 0.0;
 
         if (user.specialProtocol) {
-            discountFactor += 0.20;
+            discountFactor += 0.20; // flat 20% professional discount
         }
         
         double loyaltyDiscount = 0.0;
@@ -535,12 +554,13 @@ private:
             loyaltyDiscount += (0.02 * (user.fileOpenCount / 5));
         }
 
-        // Cap loyalty discount at 30% and total discount at 50%
+        // Cap loyalty discount component to 30% max
         if (loyaltyDiscount > 0.30) {
             loyaltyDiscount = 0.30;
         }
         discountFactor += loyaltyDiscount;
 
+        // Cap absolute combined discount factor to 50% max
         if (discountFactor > 0.50) {
             discountFactor = 0.50;
         }
@@ -566,6 +586,7 @@ private:
         std::cout << "Final Bill:        " << TUI::BOLD << TUI::CYAN << "$" << finalBill << TUI::RESET << "\n";
         TUI::drawLine();
 
+        // Perform transaction logic (commit modifications only on balance verify success)
         if (user.bankBalance >= finalBill) {
             user.bankBalance -= finalBill;
             saveSeats(filename, seats);
@@ -660,6 +681,8 @@ public:
 };
 
 // --- APP FLOW (CONTROLLERS) ---
+
+// Handles registration workflow with strict field validations
 void signUp() {
     User user;
     clearScreen();
@@ -725,7 +748,7 @@ void signUp() {
     std::cout << "Enter a Password: ";
     std::string rawPassword;
     std::getline(std::cin, rawPassword);
-    user.password = hashPassword(rawPassword);
+    user.password = hashPassword(rawPassword); // Securely record password hash signature
     
     std::cout << "Enter your initial Bank Balance ($): ";
     while (!(std::cin >> user.bankBalance) || user.bankBalance < 0) {
@@ -743,7 +766,7 @@ void signUp() {
     
     user.saveToFile();
     
-    // Save to the usernames index list file inside data folder
+    // Append username to master index file
     std::ofstream usernamesFile("data/usernames.txt", std::ios::app);
     if (usernamesFile.is_open()) {
         usernamesFile << user.username << "\n";
@@ -754,6 +777,7 @@ void signUp() {
     flushInput(); std::cin.get();
 }
 
+// Handles user sign-in validation via password hashing verification
 bool login(User& loggedInUser) {
     clearScreen();
     TUI::drawHeader("LOGIN SYSTEM");
@@ -780,6 +804,7 @@ bool login(User& loggedInUser) {
     std::cout << "Enter your Password: ";
     std::cin >> inputPassword;
     
+    // Hash input password and compare with stored signature
     if (tempUser.password == hashPassword(inputPassword)) {
         loggedInUser = tempUser;
         loggedInUser.fileOpenCount++;
@@ -797,6 +822,7 @@ bool login(User& loggedInUser) {
     }
 }
 
+// Displays portal dashboard for logged in users
 void flightMenu(User& user) {
     AirlineBookingSystem abs;
     while (true) {
@@ -857,8 +883,8 @@ void flightMenu(User& user) {
 
 // --- MAIN RUNNER ---
 int main() {
-    enableVirtualTerminalProcessing();
-    initDirectories();
+    enableVirtualTerminalProcessing(); // Setup ANSI support for Windows Command Prompt/PowerShell
+    initDirectories();                 // Setup localized directories
     
     clearScreen();
     std::cout << TUI::CYAN << TUI::BOLD << "\n\t\tAerius - Your Wings to Seamless Travel.\t\t\n" << TUI::RESET;
